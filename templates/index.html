@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>POSMO AI 뉴스 큐레이션 &amp; 신문 생성기</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&family=Noto+Serif+KR:wght@600;700;900&display=swap');
+    body { font-family: 'Noto Sans KR', -apple-system, BlinkMacSystemFont, sans-serif; }
+    .font-serif-kr { font-family: 'Noto Serif KR', Georgia, serif; }
+    .scan-bar {
+      background: linear-gradient(90deg, transparent, rgba(56, 189, 248, 0.8), transparent);
+      animation: scan 1.4s infinite linear;
+    }
+    @keyframes scan {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(100%); }
+    }
+    @media print {
+      body * { visibility: hidden; }
+      #newspaper-print-area, #newspaper-print-area * { visibility: visible; }
+      #newspaper-print-area {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        box-shadow: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      .no-print { display: none !important; }
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <!-- 상단 네비게이션 -->
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30 no-print">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400 to-blue-600 flex items-center justify-center font-black text-slate-950 text-lg shadow-lg shadow-cyan-500/20">
+          AI
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-lg sm:text-xl font-extrabold tracking-tight text-white">POSMO AI 뉴스 큐레이션</h1>
+            <span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">마케팅부서</span>
+          </div>
+          <p class="text-xs text-slate-400">월간 기사 자동 수집 · AI 감성 필터링 · 상무님 보고용 AI 신문 생성</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 text-xs">
+        {% if ai_enabled %}
+        <span class="px-3 py-1.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium">
+          ● Gemini AI 연동됨 ({{ gemini_model }})
+        </span>
+        {% else %}
+        <span class="px-3 py-1.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium" title=".env 또는 Render 환경변수에 GEMINI_API_KEY를 설정하면 Gemini 요약이 활성화됩니다.">
+          ● 기본 분석 모드 (API 키 미설정)
+        </span>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 no-print">
+    <!-- 검색 및 수집 컨트롤 바 -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl">
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+        <div class="md:col-span-3">
+          <label class="block text-xs font-semibold text-slate-400 mb-1.5">수집 기준 월</label>
+          <input id="monthInput" type="month" value="2026-11"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
+        </div>
+        <div class="md:col-span-4">
+          <label class="block text-xs font-semibold text-slate-400 mb-1.5">검색 키워드</label>
+          <input id="keywordInput" type="text" value="풍력산업" placeholder="예: 풍력산업, 해상풍력, 친환경 철강"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
+        </div>
+        <div class="md:col-span-2">
+          <label class="block text-xs font-semibold text-slate-400 mb-1.5">최대 수집 건수</label>
+          <select id="maxArticlesInput"
+            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400">
+            <option value="8">8건 (컴팩트 1면)</option>
+            <option value="12" selected>12건 (표준 1~2면)</option>
+            <option value="18">18건 (확장 2면)</option>
+          </select>
+        </div>
+        <div class="md:col-span-3">
+          <button id="collectBtn" onclick="collectArticles()"
+            class="w-full bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold py-2.5 px-4 rounded-xl shadow-lg shadow-cyan-500/20 transition flex items-center justify-center gap-2">
+            <span>🔍 기사 수집 &amp; AI 분석</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 로딩 스캔 바 -->
+      <div id="loadingBar" class="hidden mt-4">
+        <div class="flex items-center justify-between text-xs text-cyan-300 mb-1.5">
+          <span id="loadingText">구글 뉴스에서 기사를 수집하고 AI 감성 분석을 진행 중입니다...</span>
+          <span class="animate-pulse font-mono">AI SCANNING</span>
+        </div>
+        <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+          <div class="scan-bar w-1/2 h-full"></div>
+        </div>
+      </div>
+
+      <!-- 에러 메시지 -->
+      <div id="errorBox" class="hidden mt-4 p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-sm"></div>
+    </section>
+
+    <!-- 결과 액션 바 -->
+    <section id="actionBar" class="hidden bg-slate-900/80 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2 text-sm">
+        <span class="font-bold text-white">수집 결과 <span id="totalCount" class="text-cyan-400">0</span>건</span>
+        <span class="text-slate-600">|</span>
+        <span class="text-slate-300">선택됨 <strong id="selectedCount" class="text-emerald-400">0</strong>건</span>
+        <button onclick="selectAll(true)" class="ml-2 px-2.5 py-1 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200">전체 선택</button>
+        <button onclick="selectAll(false)" class="px-2.5 py-1 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200">전체 해제</button>
+        <button onclick="uncheckNegative()" class="px-2.5 py-1 text-xs rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 font-semibold">
+          🚫 부정 기사 자동 해제
+        </button>
+      </div>
+
+      <button id="generatePaperBtn" onclick="generateNewspaper()"
+        class="bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-extrabold py-2.5 px-5 rounded-xl shadow-lg shadow-emerald-500/20 transition flex items-center gap-2 text-sm">
+        <span>📰 AI 신문 생성하기 (HTML)</span>
+      </button>
+    </section>
+
+    <!-- 기사 리스트 영역 -->
+    <section id="articleList" class="space-y-3">
+      <div class="text-center py-20 bg-slate-900/40 border border-dashed border-slate-800 rounded-2xl">
+        <div class="text-4xl mb-3">🗞️</div>
+        <p class="text-slate-300 font-semibold">상단에서 월과 키워드를 입력하고 [기사 수집 &amp; AI 분석]을 눌러주세요.</p>
+        <p class="text-xs text-slate-500 mt-1">구글 뉴스에서 해당 월의 기사를 자동 수집하고 긍·부정도를 분석해 드립니다.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- AI 신문 미리보기 모달 -->
+  <div id="newspaperModal" class="hidden fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm overflow-y-auto p-3 sm:p-6">
+    <div class="max-w-5xl mx-auto">
+      <!-- 모달 상단 툴바 -->
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4 bg-slate-900 border border-slate-700 rounded-2xl p-3.5 sticky top-2 z-10 no-print">
+        <div class="flex items-center gap-2">
+          <span class="text-lg">📰</span>
+          <span class="font-bold text-white text-sm sm:text-base">상무님 보고용 AI 신문 미리보기</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button onclick="downloadNewspaperHTML()"
+            class="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs sm:text-sm transition">
+            ⬇ HTML 파일 다운로드
+          </button>
+          <button onclick="window.print()"
+            class="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs sm:text-sm transition">
+            🖨 인쇄 / PDF 저장
+          </button>
+          <button onclick="closeModal()"
+            class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs sm:text-sm">
+            닫기 ✕
+          </button>
+        </div>
+      </div>
+
+      <!-- 신문 본체 -->
+      <div id="newspaper-print-area" class="bg-white text-slate-900 rounded-xl shadow-2xl overflow-hidden"></div>
+    </div>
+  </div>
+
+  <script>
+    let currentArticles = [];
+    let selectedIds = new Set();
+    let lastNewspaperData = null;
+
+    function showError(msg) {
+      const box = document.getElementById('errorBox');
+      box.textContent = msg;
+      box.classList.remove('hidden');
+    }
+
+    function hideError() {
+      document.getElementById('errorBox').classList.add('hidden');
+    }
+
+    async function collectArticles() {
+      hideError();
+      const month = document.getElementById('monthInput').value;
+      const keyword = document.getElementById('keywordInput').value.trim();
+      const max_articles = parseInt(document.getElementById('maxArticlesInput').value, 10);
+
+      if (!month || !keyword) {
+        showError('월과 검색 키워드를 모두 입력해 주세요.');
+        return;
+      }
+
+      const btn = document.getElementById('collectBtn');
+      const loadingBar = document.getElementById('loadingBar');
+      btn.disabled = true;
+      btn.classList.add('opacity-60');
+      loadingBar.classList.remove('hidden');
+
+      try {
+        const res = await fetch('/api/collect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ month, keyword, max_articles })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '기사 수집에 실패했습니다.');
+
+        currentArticles = data.articles || [];
+        selectedIds = new Set(currentArticles.map(a => a.id));
+        renderArticles();
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove('opacity-60');
+        loadingBar.classList.add('hidden');
+      }
+    }
+
+    function getSentimentStyle(label) {
+      if (label === '긍정') return { badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40', bar: 'bg-emerald-400' };
+      if (label === '부정') return { badge: 'bg-rose-500/15 text-rose-300 border-rose-500/40', bar: 'bg-rose-500' };
+      return { badge: 'bg-amber-500/15 text-amber-300 border-amber-500/40', bar: 'bg-amber-400' };
+    }
+
+    function renderArticles() {
+      const listEl = document.getElementById('articleList');
+      const actionBar = document.getElementById('actionBar');
+
+      if (!currentArticles.length) {
+        actionBar.classList.add('hidden');
+        listEl.innerHTML = `
+          <div class="text-center py-16 bg-slate-900/50 border border-slate-800 rounded-2xl">
+            <p class="text-slate-300 font-semibold">해당 조건으로 검색된 기사가 없습니다.</p>
+            <p class="text-xs text-slate-500 mt-1">다른 월이나 조금 더 넓은 키워드로 다시 검색해 보세요.</p>
+          </div>`;
+        return;
+      }
+
+      actionBar.classList.remove('hidden');
+      document.getElementById('totalCount').textContent = currentArticles.length;
+      document.getElementById('selectedCount').textContent = selectedIds.size;
+
+      listEl.innerHTML = currentArticles.map(art => {
+        const checked = selectedIds.has(art.id);
+        const st = getSentimentStyle(art.sentiment_label);
+        return `
+          <div class="bg-slate-900 border ${checked ? 'border-slate-700' : 'border-slate-800/60 opacity-55'} rounded-2xl p-4 sm:p-5 transition hover:border-cyan-500/50">
+            <div class="flex flex-col md:flex-row md:items-start gap-4">
+              <!-- 체크박스 -->
+              <div class="pt-1">
+                <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleArticle('${art.id}')"
+                  class="w-5 h-5 accent-cyan-500 rounded cursor-pointer" />
+              </div>
+
+              <!-- 본문 요약 영역 -->
+              <div class="flex-1 min-w-0 space-y-2">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <span class="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 font-semibold">${escapeHtml(art.source)}</span>
+                  <span class="text-slate-400">${escapeHtml(art.published_at)}</span>
+                  <span class="px-2 py-0.5 rounded-full border font-bold ${st.badge}">
+                    ${escapeHtml(art.sentiment_label)} ${art.sentiment_score}%
+                  </span>
+                  <span class="text-slate-400 text-[11px]">· ${escapeHtml(art.sentiment_reason)}</span>
+                </div>
+
+                <h3 class="text-base sm:text-lg font-bold text-white leading-snug">${escapeHtml(art.title)}</h3>
+                <p class="text-sm text-slate-300 leading-relaxed">${escapeHtml(art.summary)}</p>
+
+                <!-- 긍/부정 게이지 바 -->
+                <div class="pt-1 max-w-md">
+                  <div class="flex justify-between text-[11px] text-slate-400 mb-1">
+                    <span>부정 (0)</span>
+                    <span>긍정도 ${art.sentiment_score}%</span>
+                    <span>긍정 (100)</span>
+                  </div>
+                  <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div class="h-full ${st.bar} transition-all" style="width: ${art.sentiment_score}%"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 우측 본문 링크 -->
+              <div class="md:w-36 flex md:flex-col items-end justify-between gap-2 shrink-0">
+                <a href="${art.link}" target="_blank" rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-cyan-500 hover:text-slate-950 text-cyan-300 text-xs font-bold border border-slate-700 transition">
+                  본문 링크 ↗
+                </a>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function toggleArticle(id) {
+      if (selectedIds.has(id)) selectedIds.delete(id);
+      else selectedIds.add(id);
+      renderArticles();
+    }
+
+    function selectAll(flag) {
+      selectedIds = flag ? new Set(currentArticles.map(a => a.id)) : new Set();
+      renderArticles();
+    }
+
+    function uncheckNegative() {
+      currentArticles.forEach(a => {
+        if (a.sentiment_label === '부정' || a.sentiment_score <= 42) {
+          selectedIds.delete(a.id);
+        }
+      });
+      renderArticles();
+    }
+
+    async function generateNewspaper() {
+      const selected = currentArticles.filter(a => selectedIds.has(a.id));
+      if (!selected.length) {
+        alert('신문에 포함할 기사를 1건 이상 선택해 주세요.');
+        return;
+      }
+
+      const month = document.getElementById('monthInput').value;
+      const keyword = document.getElementById('keywordInput').value.trim();
+      const btn = document.getElementById('generatePaperBtn');
+      btn.disabled = true;
+      btn.innerHTML = '<span>⏳ AI 신문 편집 중...</span>';
+
+      try {
+        const res = await fetch('/api/newspaper', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ month, keyword, articles: selected })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || '신문 생성 중 오류가 발생했습니다.');
+
+        lastNewspaperData = data;
+        document.getElementById('newspaper-print-area').innerHTML = buildNewspaperInnerHTML(data);
+        document.getElementById('newspaperModal').classList.remove('hidden');
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<span>📰 AI 신문 생성하기 (HTML)</span>';
+      }
+    }
+
+    function closeModal() {
+      document.getElementById('newspaperModal').classList.add('hidden');
+    }
+
+    function buildNewspaperInnerHTML(data) {
+      const { month, keyword, generated_at, briefing, articles } = data;
+      const avgScore = Math.round(articles.reduce((acc, a) => acc + a.sentiment_score, 0) / articles.length);
+      const posCnt = articles.filter(a => a.sentiment_label === '긍정').length;
+      const neuCnt = articles.filter(a => a.sentiment_label === '중립').length;
+      const negCnt = articles.filter(a => a.sentiment_label === '부정').length;
+
+      const leadArticle = articles[0];
+      const subArticles = articles.slice(1);
+
+      return `
+        <div style="font-family: 'Noto Sans KR', sans-serif; color: #0f172a; background: #ffffff;">
+          <!-- AI 미래지향 신문 마스트헤드 + SVG 그래픽 -->
+          <div style="background: linear-gradient(135deg, #020617 0%, #0f172a 55%, #0c4a6e 100%); color: #ffffff; padding: 26px 32px; position: relative; overflow: hidden;">
+            <svg viewBox="0 0 800 180" style="position:absolute; right:0; top:0; height:100%; opacity:0.22; pointer-events:none;" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#38bdf8"/>
+                  <stop offset="100%" stop-color="#34d399"/>
+                </linearGradient>
+              </defs>
+              <circle cx="660" cy="90" r="78" fill="none" stroke="url(#g1)" stroke-width="1.5" stroke-dasharray="6 4"/>
+              <circle cx="660" cy="90" r="52" fill="none" stroke="#38bdf8" stroke-width="1"/>
+              <path d="M520 140 L600 75 L660 90 L735 35" fill="none" stroke="url(#g1)" stroke-width="2.5"/>
+              <circle cx="600" cy="75" r="4" fill="#38bdf8"/>
+              <circle cx="660" cy="90" r="5" fill="#34d399"/>
+              <circle cx="735" cy="35" r="5" fill="#38bdf8"/>
+              <g stroke="#38bdf8" stroke-width="0.6" opacity="0.5">
+                <line x1="450" y1="30" x2="780" y2="30"/>
+                <line x1="450" y1="60" x2="780" y2="60"/>
+                <line x1="450" y1="90" x2="780" y2="90"/>
+                <line x1="450" y1="120" x2="780" y2="120"/>
+                <line x1="450" y1="150" x2="780" y2="150"/>
+              </g>
+            </svg>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; color:#7dd3fc; letter-spacing:1.2px; text-transform:uppercase; border-bottom:1px solid rgba(125,211,252,0.25); padding-bottom:8px; margin-bottom:14px;">
+              <span>POSMO MARKETING INTELLIGENCE · EXECUTIVE BRIEFING</span>
+              <span>ISSUE ${escapeHtml(month)} · GENERATED ${escapeHtml(generated_at)}</span>
+            </div>
+
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:16px;">
+              <div>
+                <div style="font-size:12px; font-weight:700; color:#34d399; margin-bottom:4px;">AI CURATED MONTHLY REPORT · KEYWORD: #${escapeHtml(keyword)}</div>
+                <h1 style="font-family:'Noto Serif KR', serif; font-size:30px; font-weight:900; margin:0; letter-spacing:-0.5px; line-height:1.2;">
+                  POSMO AI TIMES
+                </h1>
+              </div>
+              <div style="display:flex; gap:10px; font-size:12px;">
+                <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(56,189,248,0.4); border-radius:10px; padding:8px 14px; text-align:center;">
+                  <div style="font-size:10px; color:#94a3b8;">선별 기사</div>
+                  <div style="font-size:18px; font-weight:900; color:#38bdf8;">${articles.length}건</div>
+                </div>
+                <div style="background:rgba(15,23,42,0.7); border:1px solid rgba(52,211,153,0.4); border-radius:10px; padding:8px 14px; text-align:center;">
+                  <div style="font-size:10px; color:#94a3b8;">평균 긍정지수</div>
+                  <div style="font-size:18px; font-weight:900; color:#34d399;">${avgScore}점</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 본문 컨텐츠 영역 -->
+          <div style="padding: 24px 32px 30px;">
+            <!-- AI Executive 종합 브리핑 박스 -->
+            <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-left: 5px solid #0284c7; border-radius: 10px; padding: 16px 20px; margin-bottom: 22px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span style="font-size:11px; font-weight:800; color:#0369a1; letter-spacing:0.6px;">🤖 AI EXECUTIVE SUMMARY (상무님 보고용 핵심 요약)</span>
+                <span style="font-size:11px; color:#475569;">긍정 ${posCnt} · 중립 ${neuCnt} · 부정 ${negCnt}</span>
+              </div>
+              <h2 style="font-family:'Noto Serif KR', serif; font-size:20px; font-weight:800; color:#0f172a; margin:0 0 4px;">
+                ${escapeHtml(briefing.headline)}
+              </h2>
+              <p style="font-size:12px; color:#475569; margin:0 0 10px;">${escapeHtml(briefing.subheadline)}</p>
+              <ul style="margin:0; padding-left:18px; font-size:13px; color:#1e293b; line-height:1.6;">
+                ${briefing.key_takeaways.map(t => `<li style="margin-bottom:4px;">${escapeHtml(t)}</li>`).join('')}
+              </ul>
+            </div>
+
+            <!-- 1면 톱 기사 -->
+            ${leadArticle ? `
+            <div style="border-bottom: 2px solid #0f172a; padding-bottom: 16px; margin-bottom: 18px;">
+              <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:11px;">
+                <span style="background:#0f172a; color:#fff; padding:2px 8px; border-radius:4px; font-weight:700;">TOP STORY</span>
+                <span style="color:#0284c7; font-weight:700;">${escapeHtml(leadArticle.source)}</span>
+                <span style="color:#64748b;">${escapeHtml(leadArticle.published_at)}</span>
+                <span style="background:#dcfce7; color:#166534; padding:1px 7px; border-radius:999px; font-weight:700;">${escapeHtml(leadArticle.sentiment_label)} ${leadArticle.sentiment_score}%</span>
+              </div>
+              <h3 style="font-family:'Noto Serif KR', serif; font-size:21px; font-weight:800; margin:0 0 8px; line-height:1.3; color:#0f172a;">
+                ${escapeHtml(leadArticle.title)}
+              </h3>
+              <p style="font-size:13.5px; line-height:1.7; color:#334155; margin:0 0 8px;">${escapeHtml(leadArticle.summary)}</p>
+              <a href="${leadArticle.link}" target="_blank" style="font-size:12px; color:#0284c7; font-weight:700; text-decoration:none;">원문 기사 바로가기 ↗</a>
+            </div>
+            ` : ''}
+
+            <!-- 2단 신문 그리드 (컴팩트 구성) -->
+            <div style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;">
+              ${subArticles.map((art, i) => `
+                <article style="border:1px solid #e2e8f0; border-radius:8px; padding:13px 15px; background:#f8fafc; break-inside: avoid;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; margin-bottom:5px;">
+                    <span style="font-weight:700; color:#0369a1;">${i + 2}. ${escapeHtml(art.source)} · ${escapeHtml(art.published_at)}</span>
+                    <span style="font-weight:700; color:${art.sentiment_label === '긍정' ? '#15803d' : (art.sentiment_label === '부정' ? '#be123c' : '#b45309')};">
+                      ${escapeHtml(art.sentiment_label)} ${art.sentiment_score}%
+                    </span>
+                  </div>
+                  <h4 style="font-family:'Noto Serif KR', serif; font-size:14.5px; font-weight:800; margin:0 0 6px; line-height:1.35; color:#0f172a;">
+                    ${escapeHtml(art.title)}
+                  </h4>
+                  <p style="font-size:12.5px; line-height:1.6; color:#334155; margin:0 0 8px;">
+                    ${escapeHtml(art.summary)}
+                  </p>
+                  <a href="${art.link}" target="_blank" style="font-size:11.5px; color:#0284c7; font-weight:700; text-decoration:none;">본문 링크 ↗</a>
+                </article>
+              `).join('')}
+            </div>
+
+            <!-- 푸터 -->
+            <div style="margin-top:22px; padding-top:12px; border-top:1px solid #cbd5e1; display:flex; justify-content:space-between; font-size:11px; color:#64748b;">
+              <span>POSMO 마케팅부서 월간 동향 보고서 (AI 자동 큐레이션)</span>
+              <span>본 문서는 사내 보고용으로 생성되었습니다.</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function downloadNewspaperHTML() {
+      if (!lastNewspaperData) return;
+      const inner = buildNewspaperInnerHTML(lastNewspaperData);
+      const fullHtml = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>POSMO AI TIMES - ${lastNewspaperData.month} ${lastNewspaperData.keyword}</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700;900&family=Noto+Serif+KR:wght@700;900&display=swap');
+    body { margin: 0; padding: 24px; background: #e2e8f0; }
+    .sheet { max-width: 960px; margin: 0 auto; background: #fff; box-shadow: 0 12px 30px rgba(15,23,42,0.15); border-radius: 10px; overflow: hidden; }
+    @media print { body { padding: 0; background: #fff; } .sheet { box-shadow: none; border-radius: 0; } }
+  </style>
+</head>
+<body>
+  <div class="sheet">${inner}</div>
+</body>
+</html>`;
+
+      const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `POSMO_AI_TIMES_${lastNewspaperData.month}_${lastNewspaperData.keyword}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+  </script>
+</body>
+</html>
